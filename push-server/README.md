@@ -1,7 +1,7 @@
 # TapBTC Push Backend
 
 A tiny Cloudflare Worker that makes Bitcoin price alerts fire **even when the
-app is closed or force-quit**. It polls the BTC price once a minute and sends a
+app is closed or force-quit**. It polls the BTC price every 15 minutes and sends a
 real APNs push notification whenever one of your alert thresholds is crossed.
 
 There is no on-device background work involved — iOS can't reliably do this — so
@@ -79,7 +79,7 @@ Open `bitcoin-watch/BitcoinWatch/Services/PushService.swift` and set
 - `curl https://tapbtc-push.<your-subdomain>.workers.dev/health` → `ok`
 - Watch live logs while testing: `npx wrangler tail`
 - In the app, add an alert just above or below the current price, then close the
-  app completely. Within ~1 minute of the price crossing, you should get a push.
+  app completely. Within about 15 minutes of the price crossing, you should get a push.
 
 ## How it fits together
 
@@ -88,7 +88,7 @@ Open `bitcoin-watch/BitcoinWatch/Services/PushService.swift` and set
  ───────────────────            ─────────────────                 ──────────
  add/edit an alert  ──POST /register──▶  store token + alerts
                                          (KV)
-                                cron 1/min:
+                                cron every 15 min:
                                   fetch BTC price (Coinbase)
                                   threshold crossed? ──push──▶  deliver to phone
 ```
@@ -101,3 +101,9 @@ Open `bitcoin-watch/BitcoinWatch/Services/PushService.swift` and set
   echoes fired-state back to the app so it won't double-fire in the foreground.
 - **Dead tokens** (uninstalled app) are deleted automatically when APNs reports
   them unregistered.
+- **No-op registrations are not written.** The app calls `POST /register` on
+  every launch. The Worker still reads the device list and returns `{ fired }`,
+  but it writes KV only when the token is new or a stored field actually
+  changed (`updatedAt` alone does not count).
+- **Cron is every 15 minutes** (`*/15 * * * *` in `wrangler.toml`), matching
+  production. Do not set it back to every minute on deploy.
