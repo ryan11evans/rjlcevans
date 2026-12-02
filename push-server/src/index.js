@@ -2,7 +2,7 @@
 //
 // Jobs:
 //   1. POST /register  — a device uploads its APNs token + alerts + preferences
-//   2. cron (1/min)    — fetch BTC price + block height, then send APNs pushes:
+//   2. cron (every 15 min) — fetch BTC price + block height, then send APNs pushes:
 //        - custom price alerts (per-device thresholds)
 //        - new all-time high alerts (global)
 //        - halving countdown / block milestone alerts (global)
@@ -39,6 +39,12 @@ const MILESTONES_KEY = "global:milestones";
 // Seed so a fresh deploy doesn't false-alert; client registrations bump this
 // with the real ATH from CoinGecko.
 const ATH_SEED = 126080;
+// A stored ATH above this is not a real USD price (production once held
+// 18,962,715). Reject it instead of letting it silence new-high alerts.
+const ATH_MAX_USD = 1_000_000;
+
+// In-isolate cache so a warm Worker does not read or write the JWT on every tick.
+let memoryJwt = null;
 
 const HALVING_INTERVAL = 210000;
 // Alert when this many blocks remain until the halving (0 = the halving itself)
@@ -115,7 +121,7 @@ async function handleRegister(request, env) {
 
   const cur = typeof currency === "string" && CURRENCY_SYMBOLS[currency] ? currency : "usd";
 
-  devices[token] = {
+  const next = {
     alerts: cleanAlerts,
     fired,
     currency: cur,
@@ -128,12 +134,24 @@ async function handleRegister(request, env) {
     holdings: typeof holdings === "number" && holdings > 0 ? holdings : 0,
     invested: typeof invested === "number" && invested > 0 ? invested : 0,
     investedBTC: typeof investedBTC === "number" && investedBTC > 0 ? investedBTC : 0,
-    updatedAt: Date.now(),
   };
-  await env.ALERTS.put(DEVICES_KEY, JSON.stringify(devices));
 
-  // Let clients teach the server the real ATH (from CoinGecko).
-  if (typeof knownATH === "number" && knownATH > 0) {
+  // The app calls /register on every launch. Skip the KV write when the only
+  // difference would be updatedAt — that was ~520 writes/day of a 1,000 cap.
+  if (!sameDeviceRecord(prev, next)) {
+    next.updatedAt = Date.now();
+    devices[token] = next;
+    await env.ALERTS.put(DEVICES_KEY, JSON.stringify(devices));
+  }
+
+  // Let clients teach the server the real ATH (from CoinGecko), but never a
+  // non-USD magnitude. Must also beat the stored value, same as before.
+  if (
+    typeof knownATH === "number" &&
+    Number.isFinite(knownATH) &&
+    knownATH > 0 &&
+    knownATH <= ATH_MAX_USD
+  ) {
     const ath = (await env.ALERTS.get(ATH_KEY, "json")) || { value: ATH_SEED };
     if (knownATH > ath.value) {
       ath.value = knownATH;
@@ -230,6 +248,16 @@ async function checkATH(state, price) {
     value: ATH_SEED,
     lastAlert: 0,
   };
+
+  // A bad stored high (non-numeric, or the 18.9M value) would make
+  // `price <= ath.value` forever true. Replace it with the live USD price
+  // once and do not alert on that repair.
+  if (!isPlausibleATH(ath.value)) {
+    ath.value = price;
+    await state.env.ALERTS.put(ATH_KEY, JSON.stringify(ath));
+    return;
+  }
+
   if (price <= ath.value) return;
 
   const fmt = "$" + Math.round(price).toLocaleString("en-US");
@@ -494,10 +522,16 @@ async function sendPush(env, jwt, token, title, bodyText) {
 }
 
 // APNs provider tokens may be reused for up to an hour and must not be
-// regenerated too often, so cache the signed JWT in KV.
+// regenerated too often. A warm isolate keeps the JWT in memory and only
+// touches KV when that copy is missing or older than 30 minutes.
 async function getApnsJwt(env) {
+  if (jwtIsFresh(memoryJwt)) return memoryJwt.jwt;
+
   const cached = await env.ALERTS.get(JWT_KEY, "json");
-  if (cached && Date.now() - cached.iat < 30 * 60 * 1000) return cached.jwt;
+  if (jwtIsFresh(cached)) {
+    memoryJwt = cached;
+    return cached.jwt;
+  }
 
   const header = { alg: "ES256", kid: env.APNS_KEY_ID };
   const payload = { iss: env.APNS_TEAM_ID, iat: Math.floor(Date.now() / 1000) };
@@ -512,10 +546,20 @@ async function getApnsJwt(env) {
   );
 
   const jwt = `${signingInput}.${base64url(new Uint8Array(sig))}`;
-  await env.ALERTS.put(JWT_KEY, JSON.stringify({ jwt, iat: Date.now() }), {
+  memoryJwt = { jwt, iat: Date.now() };
+  await env.ALERTS.put(JWT_KEY, JSON.stringify(memoryJwt), {
     expirationTtl: 3600,
   });
   return jwt;
+}
+
+function jwtIsFresh(entry) {
+  return !!(
+    entry &&
+    typeof entry.jwt === "string" &&
+    typeof entry.iat === "number" &&
+    Date.now() - entry.iat < 30 * 60 * 1000
+  );
 }
 
 async function importPrivateKey(pem) {
@@ -539,6 +583,39 @@ function base64url(bytes) {
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function isPlausibleATH(value) {
+  return typeof value === "number" && Number.isFinite(value) && value <= ATH_MAX_USD;
+}
+
+// Key-order-independent compare of two device records, ignoring updatedAt.
+function sameDeviceRecord(prev, next) {
+  return stableStringify(withoutUpdatedAt(prev)) === stableStringify(withoutUpdatedAt(next));
+}
+
+function withoutUpdatedAt(record) {
+  if (!record || typeof record !== "object") return {};
+  const copy = { ...record };
+  delete copy.updatedAt;
+  return copy;
+}
+
+function stableStringify(value) {
+  if (Array.isArray(value)) {
+    return "[" + value.map((item) => stableStringify(item)).join(",") + "]";
+  }
+  if (value && typeof value === "object") {
+    const keys = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort();
+    return (
+      "{" +
+      keys.map((key) => JSON.stringify(key) + ":" + stableStringify(value[key])).join(",") +
+      "}"
+    );
+  }
+  return JSON.stringify(value) ?? "null";
 }
 
 function json(obj, status = 200) {
