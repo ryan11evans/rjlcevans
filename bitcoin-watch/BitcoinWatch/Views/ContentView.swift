@@ -623,23 +623,44 @@ private struct UpdatedCaption: View {
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
         } else if let price {
-            TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: 30)) { _ in
-                Text("Updated \(Self.relative.localizedString(for: price.timestamp, relativeTo: Date()))")
+            // Tick once a second so "just now" gives way to "8s ago" on time.
+            TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: 1)) { context in
+                let line = Self.statusLine(timestamp: price.timestamp, now: context.date)
+                Text(line)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                    .accessibilityLabel(line)
             }
-            .accessibilityLabel(Text("Updated \(price.timestamp, style: .relative)"))
         } else {
             Text("Fetching...")
         }
     }
+
+    /// Ages under this read as "just now". The fetch clock can sit a moment
+    /// ahead of the device, and the abbreviated formatter then says "in 0s".
+    private static let justNowThreshold: TimeInterval = 8
 
     private static let relative: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .abbreviated
         return formatter
     }()
+
+    /// Never describes the timestamp as in the future. A stamp ahead of `now`
+    /// is treated as now, and anything younger than `justNowThreshold` — or a
+    /// formatter result that still starts with "in" — is "Updated just now".
+    static func statusLine(timestamp: Date, now: Date) -> String {
+        let clamped = min(timestamp, now)
+        if now.timeIntervalSince(clamped) < justNowThreshold {
+            return "Updated just now"
+        }
+        let formatted = relative.localizedString(for: clamped, relativeTo: now)
+        if formatted.lowercased().hasPrefix("in") {
+            return "Updated just now"
+        }
+        return "Updated \(formatted)"
+    }
 }
 
 /// A share-card image for `ShareLink`, rendered only when the share sheet
@@ -695,20 +716,24 @@ private struct MainScreenBackground: View {
 /// `.refreshable` installs a `UIRefreshControl`, which forces
 /// `alwaysBounceVertical`. The page then rubber-bands up and down even when
 /// the content fits, and after the control ends the offset often rests a few
-/// points off zero. That leftover is the "leeway", and it was also how the
-/// old bottom "last updated" line came into view.
+/// points off zero.
 ///
-/// When the measured column is shorter than the viewport there is no scroll
-/// view at all. A downward drag tracks the finger (then resists) and animates
-/// back to exactly 0 — an ease-out, so it cannot spring past the resting point.
-/// When Dynamic Type or a short phone makes the column taller, a normal
-/// scroll view takes over and `ScrollRestLock` only allows bounce while the
-/// content is actually taller than the view.
+/// The column is always a scroll view, so a short screen (the Duo outer
+/// display, a small phone, large Dynamic Type) can reach the bottom tiles.
+/// Scrolling stays enabled until the ideal content height is known. That
+/// height is measured with an unbounded vertical proposal — a tight frame
+/// used to compress the stack to the viewport, the measurement then reported
+/// "it fits", and `.clipped()` cut the tiles off with no way to scroll.
+/// When the ideal height is within the scroll view's bounds, scrolling is
+/// disabled and a downward drag eases back to exactly 0.
 private struct FittedRefreshColumn<Content: View>: View {
     let onRefresh: () async -> Void
     let content: Content
 
+    /// Ideal height of the column at the viewport's width. 0 until measured.
     @State private var contentHeight: CGFloat = 0
+    /// Scroll view bounds height. 0 until UIKit has laid the scroll view out.
+    @State private var viewportHeight: CGFloat = 0
     @State private var pull: CGFloat = 0
     @State private var refreshing = false
     @State private var armed = false
@@ -721,68 +746,77 @@ private struct FittedRefreshColumn<Content: View>: View {
         self.content = content()
     }
 
-    var body: some View {
-        GeometryReader { viewport in
-            let available = viewport.size.height
-            // A couple of points of slack so fractional layout doesn't open a scroll.
-            let overflows = contentHeight > available + 2
-
-            Group {
-                if overflows {
-                    ScrollView {
-                        columnContent
-                        ScrollRestLock()
-                            .frame(width: 0, height: 0)
-                            .accessibilityHidden(true)
-                    }
-                    .scrollIndicators(.hidden)
-                    .scrollBounceBehavior(.basedOnSize)
-                    .refreshable { await onRefresh() }
-                } else {
-                    ZStack(alignment: .top) {
-                        columnContent
-                            .frame(width: viewport.size.width, height: available, alignment: .top)
-                            .offset(y: pull)
-                        if refreshing || pull > 6 {
-                            ProgressView()
-                                .controlSize(.regular)
-                                .tint(.orange)
-                                .padding(.top, 8)
-                                .opacity(refreshing ? 1 : min(1, Double(pull / 36)))
-                                .accessibilityHidden(!refreshing)
-                                .accessibilityLabel("Refreshing")
-                        }
-                    }
-                    .frame(width: viewport.size.width, height: available)
-                    .clipped()
-                    .contentShape(Rectangle())
-                    .simultaneousGesture(pullGesture)
-                }
-            }
-            .frame(width: viewport.size.width, height: available)
-            .onPreferenceChange(ColumnHeightKey.self) { height in
-                guard height > 0, abs(height - contentHeight) > 0.5 else { return }
-                contentHeight = height
-            }
-            .accessibilityAction(named: Text("Refresh")) {
-                Task { await performRefresh() }
-            }
-            .sensoryFeedback(.impact(weight: .light), trigger: armTick)
-        }
+    /// Scroll until both measurements exist and the column is shorter than
+    /// the scroll view. Unknown height must not take the locked path: that
+    /// path used to clip whatever didn't fit.
+    private var overflows: Bool {
+        guard contentHeight > 1, viewportHeight > 1 else { return true }
+        return contentHeight > viewportHeight + 1
     }
 
-    private var columnContent: some View {
-        content
-            // Ideal height at the proposed width. Without this, the pinned
-            // frame proposes the viewport height and a flexible stack can
-            // compress to fit, so the measurement never reports an overflow
-            // and the bottom of the column is clipped with no way to scroll.
-            .fixedSize(horizontal: false, vertical: true)
-            .background {
-                GeometryReader { proxy in
-                    Color.clear.preference(key: ColumnHeightKey.self, value: proxy.size.height)
+    var body: some View {
+        let scroll = ScrollView {
+            columnContent
+                .background {
+                    ZStack {
+                        ScrollViewportLock(lockToTop: !overflows) { height in
+                            guard abs(height - viewportHeight) > 0.5 else { return }
+                            viewportHeight = height
+                        }
+                        if overflows {
+                            ScrollRestLock()
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDisabled(!overflows)
+
+        ZStack(alignment: .top) {
+            if !overflows && (refreshing || pull > 6) {
+                ProgressView()
+                    .controlSize(.regular)
+                    .tint(.orange)
+                    .padding(.top, 8)
+                    .opacity(refreshing ? 1 : min(1, Double(pull / 36)))
+                    .accessibilityHidden(!refreshing)
+                    .accessibilityLabel("Refreshing")
+            }
+            Group {
+                if overflows {
+                    scroll.refreshable { await onRefresh() }
+                } else {
+                    scroll
+                        .offset(y: pull)
+                        .simultaneousGesture(pullGesture)
                 }
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .onPreferenceChange(ColumnHeightKey.self) { height in
+            guard height > 1, abs(height - contentHeight) > 0.5 else { return }
+            contentHeight = height
+        }
+        .accessibilityAction(named: Text("Refresh")) {
+            Task { await performRefresh() }
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: armTick)
+    }
+
+    /// Ideal height at the width on offer. The vertical proposal is nil, so a
+    /// short viewport cannot squeeze the tiles and hide the overflow.
+    private var columnContent: some View {
+        IdealHeightLayout {
+            content
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: ColumnHeightKey.self, value: proxy.size.height)
+            }
+        }
     }
 
     private var pullGesture: some Gesture {
@@ -837,6 +871,99 @@ private struct ColumnHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
+    }
+}
+
+/// Reports the child's height at the proposed width and an unbounded height.
+/// A parent that proposes the viewport height cannot compress this; the result
+/// is the height the column actually needs, which is what the scroll decision uses.
+private struct IdealHeightLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let fitted = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? fitted.width, height: fitted.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let width = bounds.width > 0 ? bounds.width : (proposal.width ?? 0)
+        let fitted = child.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        child.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: width, height: fitted.height)
+        )
+    }
+}
+
+/// Reads the scroll view's laid-out height (the real viewport, including a
+/// short Duo outer display) and, once the column fits, refuses bounce and
+/// pins the offset so the locked page cannot drift.
+private struct ScrollViewportLock: UIViewRepresentable {
+    var lockToTop: Bool
+    var onViewport: (CGFloat) -> Void
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.onLayout = { [weak coordinator = context.coordinator] host in
+            coordinator?.sync(from: host)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: ProbeView, context: Context) {
+        context.coordinator.lockToTop = lockToTop
+        context.coordinator.onViewport = onViewport
+        context.coordinator.sync(from: uiView)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(lockToTop: lockToTop, onViewport: onViewport)
+    }
+
+    final class Coordinator {
+        var lockToTop: Bool
+        var onViewport: (CGFloat) -> Void
+        private var lastReported: CGFloat = 0
+
+        init(lockToTop: Bool, onViewport: @escaping (CGFloat) -> Void) {
+            self.lockToTop = lockToTop
+            self.onViewport = onViewport
+        }
+
+        func sync(from view: UIView) {
+            guard let scroll = view.enclosingScrollView() else { return }
+            let height = scroll.bounds.height
+            if height > 1, abs(height - lastReported) > 0.5 {
+                lastReported = height
+                let report = onViewport
+                DispatchQueue.main.async {
+                    report(height)
+                }
+            }
+            guard lockToTop else { return }
+            if scroll.bounces { scroll.bounces = false }
+            if scroll.alwaysBounceVertical { scroll.alwaysBounceVertical = false }
+            guard !scroll.isDragging, !scroll.isTracking, !scroll.isDecelerating else { return }
+            guard scroll.refreshControl?.isRefreshing != true else { return }
+            let top = -scroll.adjustedContentInset.top
+            guard abs(scroll.contentOffset.y - top) > 0.5 else { return }
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: top), animated: false)
+        }
+    }
+
+    final class ProbeView: UIView {
+        var onLayout: ((UIView) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onLayout?(self)
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            onLayout?(self)
+        }
     }
 }
 
