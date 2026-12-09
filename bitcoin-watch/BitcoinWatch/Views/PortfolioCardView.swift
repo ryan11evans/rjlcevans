@@ -9,6 +9,7 @@ private let downColor = Color(red: 1, green: 0.27, blue: 0.23)
 struct PortfolioCardView: View {
     let currentPrice: Double?
     let change24h: Double?
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var holdings = HoldingsService.shared
     @ObservedObject private var paywallRouter = PaywallRouter.shared
     @State private var showEntry = false
@@ -55,15 +56,18 @@ struct PortfolioCardView: View {
             VStack(alignment: .trailing, spacing: 3) {
                 Text(value.map { AppCurrency.current.format($0) } ?? "—")
                     .font(.system(.title3, design: .rounded, weight: .bold))
-                    .foregroundStyle(.white)
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .contentTransition(.numericText())
+                    .animation(.snappy(duration: 0.35), value: value)
                     .minimumScaleFactor(0.6)
                     .lineLimit(1)
                 trailingSubline
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-        .glassCard(cornerRadius: 14, shadow: false)
+        .padding(.vertical, 14)
+        .priceScreenCard(cornerRadius: 18)
     }
 
     // Prefer all-time P&L (if cost basis is set); otherwise today's $ move.
@@ -72,14 +76,16 @@ struct PortfolioCardView: View {
             let up = gain.amount >= 0
             Text("\(up ? "+" : "-")\(AppCurrency.current.format(abs(gain.amount))) · \(up ? "+" : "")\(String(format: "%.1f", gain.pct * 100))%")
                 .font(.system(.caption2, design: .rounded, weight: .semibold))
-                .foregroundStyle(up ? upColor : downColor)
+                .monospacedDigit()
+                .foregroundStyle(TrendTone.color(up: up, scheme: colorScheme))
                 .minimumScaleFactor(0.7)
                 .lineLimit(1)
         } else if let change = change24h, let value {
             let delta = value * change / 100
             Text("\(change >= 0 ? "+" : "-")\(AppCurrency.current.format(abs(delta))) today")
                 .font(.system(.caption2, design: .rounded, weight: .semibold))
-                .foregroundStyle(change >= 0 ? upColor : downColor)
+                .monospacedDigit()
+                .foregroundStyle(TrendTone.color(up: change >= 0, scheme: colorScheme))
         }
     }
 
@@ -91,7 +97,7 @@ struct PortfolioCardView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Track your Bitcoin")
                     .font(.system(.subheadline, design: .rounded, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                 Text("Add your holdings to see live value & profit")
                     .font(.system(.caption))
                     .foregroundStyle(.secondary)
@@ -102,12 +108,15 @@ struct PortfolioCardView: View {
                 .foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(.orange.opacity(0.06))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.orange.opacity(0.18), lineWidth: 1))
-        )
+        .padding(.vertical, 14)
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.orange.opacity(colorScheme == .dark ? 0.12 : 0.10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(colorScheme == .dark ? 0.38 : 0.32), lineWidth: 1)
+                )
+        }
     }
 }
 

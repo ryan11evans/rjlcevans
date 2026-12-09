@@ -30,7 +30,7 @@ struct BitcoinInfoView: View {
                 }
                 .padding(.horizontal, tileInset)
             } else {
-                VStack(spacing: 8) {
+                VStack(spacing: 10) {
                     HStack(spacing: 10) { tile24hHigh; tile24hLow }
                     HStack(spacing: 10) { tileATH; tileBlockHeight }
                     HStack(spacing: 10) { tileHalving; tileFearGreed }
@@ -375,6 +375,10 @@ private struct StatTile: View {
     var compact: Bool = false
     var action: (() -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var ink: Color { TrendTone.deepened(color, scheme: colorScheme) }
+
     var body: some View {
         Group {
             if let action {
@@ -386,29 +390,35 @@ private struct StatTile: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
-        .padding(.vertical, compact ? 8 : 12)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(color.opacity(0.08))
+        .padding(.vertical, compact ? 10 : 12)
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(color.opacity(colorScheme == .dark ? 0.14 : 0.12))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14)
-                        .strokeBorder(color.opacity(0.2), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(color.opacity(colorScheme == .dark ? 0.34 : 0.26), lineWidth: 1)
                 )
-        )
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.05), radius: 8, y: 4)
+        }
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: compact ? 1 : 3) {
+        VStack(alignment: .leading, spacing: compact ? 2 : 3) {
             Text(label)
-                .font(.system(.caption2, weight: .medium))
+                .font(.system(.caption2, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
-                .tracking(0.3)
+                .tracking(0.6)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Text(value)
                 .font(compact
                       ? .system(.callout, design: .rounded, weight: .bold)
                       : .system(.title3, design: .rounded, weight: .bold))
-                .foregroundStyle(color)
+                .monospacedDigit()
+                .foregroundStyle(ink)
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.35), value: value)
                 .minimumScaleFactor(0.7)
                 .lineLimit(1)
             if let subtitle {

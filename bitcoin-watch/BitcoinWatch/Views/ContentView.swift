@@ -1,6 +1,7 @@
 import SwiftUI
 import StoreKit
 import UniformTypeIdentifiers
+import UIKit
 
 /// Which first-launch cover is up. Decided once, before the open count
 /// increments, so an upgrade isn't treated as a new install later this session.
@@ -100,14 +101,7 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                LinearGradient(
-                    colors: [Color(red: 0.12, green: 0.11, blue: 0.10),
-                             Color(red: 0.07, green: 0.06, blue: 0.06),
-                             Color(red: 0.02, green: 0.02, blue: 0.02)],
-                    startPoint: .topLeading,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
+                MainScreenBackground()
 
                 if isWide {
                     wideLayout
@@ -273,13 +267,16 @@ struct ContentView: View {
     }
 
     private var compactLayout: some View {
-        ScrollView {
+        FittedRefreshColumn(onRefresh: refreshAll) {
             VStack(spacing: 0) {
                 PriceHeaderView(price: service.currentPrice,
                                isLoading: service.isLoading,
-                               change24h: statsService.stats?.change24h)
+                               change24h: statsService.stats?.change24h,
+                               error: service.error)
+                    .padding(.top, 10)
+                    .padding(.horizontal, 16)
 
-                VStack(spacing: 8) {
+                VStack(spacing: 12) {
                     BTCChartView(statsService: statsService)
                     PortfolioCardView(
                         currentPrice: service.currentPrice?.usd,
@@ -294,20 +291,15 @@ struct ContentView: View {
                         onTapHalving: { showHalving = true }
                     )
                 }
-                .padding(.horizontal)
-
-                RefreshStatusView(price: service.currentPrice, error: service.error)
-                    .padding(.top, 8)
-
-                Spacer(minLength: 4)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
             }
         }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize)
-        .refreshable {
-            await service.fetchPrice()
-            await statsService.fetch()
-        }
+    }
+
+    private func refreshAll() async {
+        await service.fetchPrice()
+        await statsService.fetch()
     }
 
     /// Shared top/side insets for both wide-layout panes, kept identical so
@@ -321,8 +313,8 @@ struct ContentView: View {
     /// tiles keep the phone's 2-up rows; 3 columns there would be narrower
     /// than on a regular iPhone.
     private let wideStatGridMinPaneWidth: CGFloat = 560
-    /// Price size in the wide layout (was the 52pt phone size × 1.25 via
-    /// scaleEffect, which doesn't affect layout and can soften the glyphs).
+    /// Price size in the wide layout. An explicit point size, not a scale of
+    /// the phone price, so the glyphs stay sharp and the column accounts for them.
     private let widePriceFontSize: CGFloat = 65
 
     /// Two-pane layout for the unfolded iPhone Duo main display (and other
@@ -354,36 +346,31 @@ struct ContentView: View {
     /// Price + chart pane of the wide layout.
     private var wideLeftPane: some View {
         GeometryReader { geo in
-            ScrollView {
+            FittedRefreshColumn(onRefresh: refreshAll) {
                 VStack(spacing: 0) {
                     PriceHeaderView(price: service.currentPrice,
                                    isLoading: service.isLoading,
                                    change24h: statsService.stats?.change24h,
+                                   error: service.error,
                                    priceFontSize: widePriceFontSize)
                         .padding(.top, wideTopPadding)
-                        .padding(.bottom, 24)
+                        .padding(.bottom, 16)
 
                     // Chart grows to fill the pane's leftover height so the
                     // left pane doesn't end in a dead void under a much
                     // taller right pane — but never taller than 0.75× its
                     // width, so a tall pane doesn't give a narrow, tall
                     // price chart. Never shorter than the phone's 140pt.
+                    // The 300pt reserve leaves room for the price header
+                    // (including the updated caption) without forcing the
+                    // column a few points past the pane, which would re-open
+                    // the small scroll the fitted column is here to prevent.
                     BTCChartView(statsService: statsService,
-                                 chartHeight: max(140, min(geo.size.height - 260,
+                                 chartHeight: max(140, min(geo.size.height - 300,
                                                            (geo.size.width - 2 * wideHorizontalPadding) * 0.75)))
-
-                    RefreshStatusView(price: service.currentPrice, error: service.error)
-                        .padding(.top, 12)
-
-                    Spacer(minLength: 4)
                 }
                 .padding(.horizontal, wideHorizontalPadding)
-                .frame(minHeight: geo.size.height)
-            }
-            .scrollIndicators(.hidden)
-            .refreshable {
-                await service.fetchPrice()
-                await statsService.fetch()
+                .padding(.bottom, 12)
             }
         }
         .frame(maxWidth: .infinity)
@@ -392,10 +379,10 @@ struct ContentView: View {
     /// Portfolio + stats pane of the wide layout.
     private var wideRightPane: some View {
         GeometryReader { geo in
-            ScrollView {
+            FittedRefreshColumn(onRefresh: refreshAll) {
                 // Card and stat grid share one width cap and one set of
                 // side insets so their edges align.
-                VStack(spacing: 8) {
+                VStack(spacing: 12) {
                     PortfolioCardView(
                         currentPrice: service.currentPrice?.usd,
                         change24h: statsService.stats?.change24h
@@ -416,11 +403,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, wideHorizontalPadding)
                 .padding(.top, wideTopPadding)
-            }
-            .scrollIndicators(.hidden)
-            .refreshable {
-                await service.fetchPrice()
-                await statsService.fetch()
+                .padding(.bottom, 12)
             }
         }
         .frame(maxWidth: .infinity)
@@ -478,85 +461,185 @@ struct PriceHeaderView: View {
     let price: BitcoinPrice?
     let isLoading: Bool
     let change24h: Double?
-    /// 52pt on phones; the wide (two-pane) layout passes a larger size.
-    var priceFontSize: CGFloat = 52
+    var error: String? = nil
+    /// 60pt on phones; the wide (two-pane) layout passes a larger size.
+    var priceFontSize: CGFloat = 60
 
-    @State private var flashColor: Color? = nil
+    @Environment(\.colorScheme) private var colorScheme
+    /// True while the latest tick was an increase, so the flash matches the chip.
+    @State private var flashUp: Bool? = nil
     /// Scales the hero price with Dynamic Type (1.0 at the default size);
     /// `.minimumScaleFactor` below keeps it on one line at large sizes.
     @ScaledMetric(relativeTo: .largeTitle) private var priceScale: CGFloat = 1
 
-    private let upColor   = Color(red: 0.19, green: 0.82, blue: 0.35)
-    private let downColor = Color(red: 1, green: 0.27, blue: 0.23)
+    private var restingPriceColor: Color {
+        colorScheme == .dark ? .white : Color(red: 0.11, green: 0.09, blue: 0.08)
+    }
+
+    private var priceColor: Color {
+        if let flashUp {
+            return TrendTone.color(up: flashUp, scheme: colorScheme)
+        }
+        return restingPriceColor
+    }
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 7) {
-                Image(systemName: "bitcoinsign.circle.fill")
-                    .foregroundStyle(.orange)
-                    .font(.subheadline)
-                Text("BTC / USD")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.top, 20)
+        VStack(spacing: 8) {
+            pairLabel
 
-            HStack(alignment: .lastTextBaseline, spacing: 10) {
-                if let price {
-                    Text(price.formatted)
-                        .font(.system(size: priceFontSize * priceScale, weight: .bold, design: .rounded))
-                        .minimumScaleFactor(0.5)
-                        .lineLimit(1)
-                        // Not `.primary`: this view always sits on our own
-                        // hardcoded dark gradient regardless of system
-                        // appearance, so `.primary` renders near-black (and
-                        // illegible) whenever the device is in light mode.
-                        .foregroundStyle(flashColor ?? Color.white)
-                        .onChange(of: price.usd) { old, new in
-                            let color = new > old ? upColor : downColor
-                            withAnimation(.easeIn(duration: 0.1))  { flashColor = color }
-                            withAnimation(.easeOut(duration: 0.6).delay(0.2)) { flashColor = nil }
-                        }
-                } else {
-                    Text("---")
-                        .font(.system(size: priceFontSize * priceScale, weight: .bold, design: .rounded))
-                        .foregroundStyle(.secondary)
-                }
-
-                if let change = change24h {
-                    ChangeBadge(change: change)
-                        .padding(.bottom, 6)
+            ViewThatFits(in: .horizontal) {
+                priceRow
+                VStack(spacing: 6) {
+                    priceText
+                    if let change = change24h {
+                        ChangeBadge(change: change)
+                    }
                 }
             }
 
-
-            if isLoading {
-                ProgressView()
-                    .scaleEffect(0.8)
-            }
+            UpdatedCaption(price: price, error: error, isLoading: isLoading)
         }
         .frame(maxWidth: .infinity)
-        .padding(.bottom, 16)
+        .padding(.bottom, 12)
+        .onChange(of: price?.usd) { old, new in
+            guard let old, let new, old != new else { return }
+            let up = new > old
+            withAnimation(.easeIn(duration: 0.1)) { flashUp = up }
+            withAnimation(.easeOut(duration: 0.55).delay(0.18)) { flashUp = nil }
+        }
+    }
+
+    private var pairLabel: some View {
+        let code = AppCurrency.current.code
+        return HStack(spacing: 5) {
+            Image(systemName: "bitcoinsign.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.orange)
+            Text("BTC")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.primary)
+            Text("/")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.tertiary)
+            Text(code)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            Capsule()
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06))
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), lineWidth: 1)
+                )
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Bitcoin price in \(code)")
+    }
+
+    private var priceRow: some View {
+        HStack(alignment: .center, spacing: 10) {
+            priceText
+                .layoutPriority(1)
+            if let change = change24h {
+                ChangeBadge(change: change)
+                    .fixedSize(horizontal: true, vertical: true)
+            }
+        }
+    }
+
+    private var priceText: some View {
+        Text(price?.formatted ?? "---")
+            .font(.system(size: priceFontSize * priceScale, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .minimumScaleFactor(0.4)
+            .lineLimit(1)
+            .foregroundStyle(price == nil ? Color.secondary : priceColor)
+            .contentTransition(.numericText())
+            .animation(.snappy(duration: 0.35), value: price?.usd)
     }
 }
 
 struct ChangeBadge: View {
     let change: Double
+    @Environment(\.colorScheme) private var colorScheme
+
     private var isUp: Bool { change >= 0 }
+    private var tint: Color { TrendTone.color(up: isUp, scheme: colorScheme) }
 
     var body: some View {
-        Text(String(format: "%+.1f%%", change))
-            .font(.system(.subheadline, design: .rounded, weight: .semibold))
-            .foregroundStyle(isUp ? Color(red: 0.19, green: 0.82, blue: 0.35) : Color(red: 1, green: 0.27, blue: 0.23))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(isUp
-                          ? Color(red: 0.19, green: 0.82, blue: 0.35).opacity(0.15)
-                          : Color(red: 1, green: 0.27, blue: 0.23).opacity(0.15))
-            )
+        HStack(spacing: 3) {
+            Image(systemName: isUp ? "arrow.up.right" : "arrow.down.right")
+                .font(.system(size: 10, weight: .bold))
+            Text(String(format: "%+.1f%%", change))
+                .font(.system(.subheadline, design: .rounded, weight: .semibold))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            Capsule()
+                .fill(tint.opacity(colorScheme == .dark ? 0.18 : 0.14))
+                .overlay(Capsule().strokeBorder(tint.opacity(0.30), lineWidth: 1))
+        )
+        .animation(.snappy(duration: 0.35), value: change)
+        .accessibilityLabel("\(isUp ? "Up" : "Down") \(String(format: "%.1f", abs(change))) percent")
     }
+}
+
+/// Live "Updated 2m ago" caption. Sits under the price so it is on screen
+/// without scrolling. Errors and the empty state keep the old wording.
+private struct UpdatedCaption: View {
+    let price: BitcoinPrice?
+    let error: String?
+    let isLoading: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.orange)
+            }
+            caption
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(minHeight: 18)
+        .multilineTextAlignment(.center)
+    }
+
+    @ViewBuilder
+    private var caption: some View {
+        if let error {
+            Text("Error: \(error)")
+                .foregroundStyle(.red)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+        } else if let price {
+            TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: 30)) { _ in
+                Text("Updated \(Self.relative.localizedString(for: price.timestamp, relativeTo: Date()))")
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .accessibilityLabel(Text("Updated \(price.timestamp, style: .relative)"))
+        } else {
+            Text("Fetching...")
+        }
+    }
+
+    private static let relative: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
 }
 
 /// A share-card image for `ShareLink`, rendered only when the share sheet
@@ -577,22 +660,283 @@ struct RenderedShareImage: Transferable {
     }
 }
 
-struct RefreshStatusView: View {
-    let price: BitcoinPrice?
-    let error: String?
+/// Warm paper in light mode, near-black with an orange glow in dark mode.
+/// The glow sits behind the price so the screen reads as one surface.
+private struct MainScreenBackground: View {
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        Group {
-            if let error {
-                Text("Error: \(error)")
-                    .foregroundStyle(.red)
-            } else if let price {
-                Text("Updated ") + Text(price.timestamp, style: .relative)
+        ZStack {
+            (scheme == .dark
+                ? Color(red: 0.06, green: 0.05, blue: 0.045)
+                : Color(red: 0.96, green: 0.94, blue: 0.91))
+            RadialGradient(
+                colors: [
+                    Color.orange.opacity(scheme == .dark ? 0.38 : 0.24),
+                    Color.orange.opacity(scheme == .dark ? 0.10 : 0.07),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.5, y: -0.05),
+                startRadius: 8,
+                endRadius: 480
+            )
+            LinearGradient(
+                colors: [.clear, Color.black.opacity(scheme == .dark ? 0.38 : 0.04)],
+                startPoint: .center,
+                endPoint: .bottom
+            )
+        }
+        .ignoresSafeArea()
+    }
+}
+
+/// Pins the price screen when the column fits, and scrolls only when it does not.
+///
+/// `.refreshable` installs a `UIRefreshControl`, which forces
+/// `alwaysBounceVertical`. The page then rubber-bands up and down even when
+/// the content fits, and after the control ends the offset often rests a few
+/// points off zero. That leftover is the "leeway", and it was also how the
+/// old bottom "last updated" line came into view.
+///
+/// When the measured column is shorter than the viewport there is no scroll
+/// view at all. A downward drag tracks the finger (then resists) and animates
+/// back to exactly 0 — an ease-out, so it cannot spring past the resting point.
+/// When Dynamic Type or a short phone makes the column taller, a normal
+/// scroll view takes over and `ScrollRestLock` only allows bounce while the
+/// content is actually taller than the view.
+private struct FittedRefreshColumn<Content: View>: View {
+    let onRefresh: () async -> Void
+    let content: Content
+
+    @State private var contentHeight: CGFloat = 0
+    @State private var pull: CGFloat = 0
+    @State private var refreshing = false
+    @State private var armed = false
+    @State private var armTick = 0
+
+    private let triggerDistance: CGFloat = 64
+
+    init(onRefresh: @escaping () async -> Void, @ViewBuilder content: () -> Content) {
+        self.onRefresh = onRefresh
+        self.content = content()
+    }
+
+    var body: some View {
+        GeometryReader { viewport in
+            let available = viewport.size.height
+            // A couple of points of slack so fractional layout doesn't open a scroll.
+            let overflows = contentHeight > available + 2
+
+            Group {
+                if overflows {
+                    ScrollView {
+                        columnContent
+                        ScrollRestLock()
+                            .frame(width: 0, height: 0)
+                            .accessibilityHidden(true)
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .refreshable { await onRefresh() }
+                } else {
+                    ZStack(alignment: .top) {
+                        columnContent
+                            .frame(width: viewport.size.width, height: available, alignment: .top)
+                            .offset(y: pull)
+                        if refreshing || pull > 6 {
+                            ProgressView()
+                                .controlSize(.regular)
+                                .tint(.orange)
+                                .padding(.top, 8)
+                                .opacity(refreshing ? 1 : min(1, Double(pull / 36)))
+                                .accessibilityHidden(!refreshing)
+                                .accessibilityLabel("Refreshing")
+                        }
+                    }
+                    .frame(width: viewport.size.width, height: available)
+                    .clipped()
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(pullGesture)
+                }
+            }
+            .frame(width: viewport.size.width, height: available)
+            .onPreferenceChange(ColumnHeightKey.self) { height in
+                guard height > 0, abs(height - contentHeight) > 0.5 else { return }
+                contentHeight = height
+            }
+            .accessibilityAction(named: Text("Refresh")) {
+                Task { await performRefresh() }
+            }
+            .sensoryFeedback(.impact(weight: .light), trigger: armTick)
+        }
+    }
+
+    private var columnContent: some View {
+        content
+            // Ideal height at the proposed width. Without this, the pinned
+            // frame proposes the viewport height and a flexible stack can
+            // compress to fit, so the measurement never reports an overflow
+            // and the bottom of the column is clipped with no way to scroll.
+            .fixedSize(horizontal: false, vertical: true)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: ColumnHeightKey.self, value: proxy.size.height)
+                }
+            }
+    }
+
+    private var pullGesture: some Gesture {
+        DragGesture(minimumDistance: 14, coordinateSpace: .local)
+            .onChanged { value in
+                guard !refreshing else { return }
+                let dy = value.translation.height
+                let dx = value.translation.width
+                let vertical = dy > 0 && dy > abs(dx) * 1.15
+                let armedNow = vertical && dy > triggerDistance
+                if armedNow && !armed { armTick += 1 }
+                armed = armedNow
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    pull = vertical ? resistedPull(dy) : 0
+                }
+            }
+            .onEnded { value in
+                let dy = value.translation.height
+                let dx = value.translation.width
+                let shouldRefresh = !refreshing && dy > triggerDistance && dy > abs(dx) * 1.15
+                armed = false
+                if shouldRefresh {
+                    Task { await performRefresh() }
+                } else if !refreshing {
+                    withAnimation(.easeOut(duration: 0.22)) { pull = 0 }
+                }
+            }
+    }
+
+    /// Tracks the finger, then eases off so a long drag cannot throw the page.
+    private func resistedPull(_ distance: CGFloat) -> CGFloat {
+        let travel = max(0, distance)
+        let linear: CGFloat = 78
+        if travel <= linear { return travel * 0.72 }
+        let extra = travel - linear
+        return linear * 0.72 + 36 * (1 - exp(-extra / 140))
+    }
+
+    private func performRefresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        withAnimation(.easeOut(duration: 0.18)) { pull = 56 }
+        await onRefresh()
+        withAnimation(.easeOut(duration: 0.22)) { pull = 0 }
+        refreshing = false
+    }
+}
+
+private struct ColumnHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Reaches the enclosing scroll view and undoes `UIRefreshControl`'s
+/// always-bounce, then snaps a leftover overscroll back to the resting offset
+/// once the finger is up. Real scrolling (content taller than the view) is
+/// left alone.
+private struct ScrollRestLock: UIViewRepresentable {
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> LockView {
+        let view = LockView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.onLayout = { [weak coordinator = context.coordinator] host in
+            coordinator?.attach(from: host)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: LockView, context: Context) {
+        context.coordinator.attach(from: uiView)
+    }
+
+    static func dismantleUIView(_ uiView: LockView, coordinator: Coordinator) {
+        coordinator.invalidate()
+    }
+
+    final class Coordinator: NSObject {
+        private var offsetObservation: NSKeyValueObservation?
+        private var sizeObservation: NSKeyValueObservation?
+        private var snapping = false
+
+        func attach(from view: UIView) {
+            guard let scroll = view.enclosingScrollView() else { return }
+            guard offsetObservation == nil else {
+                tune(scroll)
+                return
+            }
+            offsetObservation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
+                self?.tuneOnMain(scroll)
+            }
+            sizeObservation = scroll.observe(\.contentSize, options: [.new]) { [weak self] scroll, _ in
+                self?.tuneOnMain(scroll)
+            }
+            tune(scroll)
+        }
+
+        func invalidate() {
+            offsetObservation?.invalidate()
+            sizeObservation?.invalidate()
+            offsetObservation = nil
+            sizeObservation = nil
+        }
+
+        private func tuneOnMain(_ scroll: UIScrollView) {
+            if Thread.isMainThread {
+                tune(scroll)
             } else {
-                Text("Fetching...")
+                DispatchQueue.main.async { [weak self] in self?.tune(scroll) }
             }
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+
+        private func tune(_ scroll: UIScrollView) {
+            let taller = scroll.contentSize.height > scroll.bounds.height + 1
+            if scroll.alwaysBounceVertical != taller {
+                scroll.alwaysBounceVertical = taller
+            }
+            guard !snapping else { return }
+            guard !scroll.isDragging, !scroll.isTracking, !scroll.isDecelerating else { return }
+            guard scroll.refreshControl?.isRefreshing != true else { return }
+            let resting = -scroll.adjustedContentInset.top
+            // Stuck above the top after the refresh control let go.
+            guard scroll.contentOffset.y < resting - 0.5 else { return }
+            snapping = true
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: resting), animated: false)
+            snapping = false
+        }
+    }
+
+    final class LockView: UIView {
+        var onLayout: ((UIView) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onLayout?(self)
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            onLayout?(self)
+        }
+    }
+}
+
+private extension UIView {
+    func enclosingScrollView() -> UIScrollView? {
+        var current: UIView? = superview
+        while let view = current {
+            if let scroll = view as? UIScrollView { return scroll }
+            current = view.superview
+        }
+        return nil
     }
 }

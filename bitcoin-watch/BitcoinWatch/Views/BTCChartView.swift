@@ -5,6 +5,7 @@ struct BTCChartView: View {
     @ObservedObject var statsService: StatsService
     var chartHeight: CGFloat = 140
     @State private var selectedDate: Date? = nil
+    @Environment(\.colorScheme) private var colorScheme
 
     private var data: [StatsService.ChartPoint] { statsService.chartData }
 
@@ -13,9 +14,7 @@ struct BTCChartView: View {
         return last >= first
     }
 
-    private var lineColor: Color {
-        isUp ? Color(red: 0.19, green: 0.82, blue: 0.35) : Color(red: 1, green: 0.27, blue: 0.23)
-    }
+    private var lineColor: Color { TrendTone.color(up: isUp, scheme: colorScheme) }
 
     private var minPrice: Double { (data.map(\.price).min() ?? 0) * 0.998 }
     private var maxPrice: Double { (data.map(\.price).max() ?? 100_000) * 1.002 }
@@ -54,6 +53,7 @@ struct BTCChartView: View {
                     if let point = selectedPoint {
                         Text(BitcoinPrice(usd: point.price, timestamp: point.date).formatted)
                             .font(.system(.title3, design: .rounded, weight: .bold))
+                            .monospacedDigit()
                             .foregroundStyle(.primary)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                         Text(point.date, style: .time)
@@ -73,13 +73,16 @@ struct BTCChartView: View {
                         } label: {
                             Text(range.rawValue)
                                 .font(.system(.caption2, weight: statsService.chartRange == range ? .bold : .regular))
-                                .foregroundStyle(statsService.chartRange == range ? .primary : .secondary)
+                                .foregroundStyle(statsService.chartRange == range ? Color.orange : Color.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 4)
-                                .background(
-                                    statsService.chartRange == range ?
-                                    RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.12)) : nil
-                                )
+                                .background {
+                                    if statsService.chartRange == range {
+                                        Capsule().fill(Color.orange.opacity(colorScheme == .dark ? 0.24 : 0.18))
+                                    }
+                                }
                                 // Full 44pt-tall tap target (the pill stays
                                 // small). Width is 36pt so all six ranges plus
                                 // the title still fit on a 375pt-wide iPhone.
@@ -92,8 +95,8 @@ struct BTCChartView: View {
             }
 
             if data.isEmpty {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(.white.opacity(0.04))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.primary.opacity(0.05))
                     .frame(height: chartHeight)
                     .overlay(ProgressView().tint(.orange))
             } else {
@@ -122,13 +125,14 @@ struct BTCChartView: View {
                             x: .value("Time", high.date),
                             y: .value("Price", high.price)
                         )
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(Color.primary.opacity(0.55))
                         .symbolSize(18)
                         .annotation(position: edgeAwarePosition(for: high.date, vertical: .top), spacing: 2,
                                     overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
                             Text(shortPrice(high.price))
                                 .font(.system(.caption2, design: .rounded, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.65))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.primary.opacity(0.72))
                         }
                     }
                     if let low = lowPoint {
@@ -136,19 +140,20 @@ struct BTCChartView: View {
                             x: .value("Time", low.date),
                             y: .value("Price", low.price)
                         )
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(Color.primary.opacity(0.55))
                         .symbolSize(18)
                         .annotation(position: edgeAwarePosition(for: low.date, vertical: .bottom), spacing: 2,
                                     overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
                             Text(shortPrice(low.price))
                                 .font(.system(.caption2, design: .rounded, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.65))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.primary.opacity(0.72))
                         }
                     }
 
                     if let selected = selectedPoint {
                         RuleMark(x: .value("Selected", selected.date))
-                            .foregroundStyle(.white.opacity(0.4))
+                            .foregroundStyle(Color.primary.opacity(0.35))
                             .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
 
                         PointMark(
@@ -164,7 +169,7 @@ struct BTCChartView: View {
                 .chartYAxis(.hidden)
                 .chartXSelection(value: $selectedDate)
                 .frame(height: chartHeight)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .onChange(of: statsService.chartData.last?.id) { _, _ in
                     selectedDate = nil
                 }
@@ -172,10 +177,6 @@ struct BTCChartView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(.white.opacity(0.05))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.08), lineWidth: 1))
-        )
+        .priceScreenCard(cornerRadius: 18)
     }
 }
