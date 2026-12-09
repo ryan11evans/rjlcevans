@@ -273,10 +273,10 @@ struct ContentView: View {
                                isLoading: service.isLoading,
                                change24h: statsService.stats?.change24h,
                                error: service.error)
-                    .padding(.top, 10)
+                    .padding(.top, 2)
                     .padding(.horizontal, 16)
 
-                VStack(spacing: 12) {
+                VStack(spacing: 6) {
                     BTCChartView(statsService: statsService)
                     PortfolioCardView(
                         currentPrice: service.currentPrice?.usd,
@@ -292,7 +292,7 @@ struct ContentView: View {
                     )
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 12)
+                .padding(.bottom, 4)
             }
         }
     }
@@ -484,7 +484,7 @@ struct PriceHeaderView: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 4) {
             pairLabel
 
             ViewThatFits(in: .horizontal) {
@@ -500,7 +500,7 @@ struct PriceHeaderView: View {
             UpdatedCaption(price: price, error: error, isLoading: isLoading)
         }
         .frame(maxWidth: .infinity)
-        .padding(.bottom, 12)
+        .padding(.bottom, 4)
         .onChange(of: price?.usd) { old, new in
             guard let old, let new, old != new else { return }
             let up = new > old
@@ -711,26 +711,29 @@ private struct MainScreenBackground: View {
     }
 }
 
-/// One scroll view for the life of the price column.
+/// One scroll view for the life of the price column. Nothing measured here
+/// is written back into layout, and the container never swaps.
 ///
-/// The previous column measured its height, then swapped between a custom
-/// drag offset and `.refreshable` whenever that measurement crossed the
-/// viewport. Letting go started the snap-back animation and the refresh at
-/// the same time. The price, the loading spinner, and the animated offset
-/// changed the measured height, the swap ran again, and UIKit observers
-/// called `setContentOffset` on every layout pass. That fight is the seizure
-/// after release.
-///
-/// Nothing here reads content height back into view state, so a drag or a
-/// refresh cannot flip the container. Content shorter than the viewport is
-/// given `minHeight` equal to the viewport and pinned to the top, so
-/// `.scrollBounceBehavior(.basedOnSize)` has nothing to scroll. Taller
-/// content (a short phone, large Dynamic Type) keeps its natural height and
-/// scrolls. Pull-to-refresh is the system control, which animates back to
-/// the resting offset itself.
+/// Content shorter than the viewport is stretched to that height and pinned
+/// to the top, so `.scrollBounceBehavior(.basedOnSize)` has no free travel.
+/// Taller content keeps its height and can still be scrolled to look. When
+/// the finger lifts inside the content, `RestAtTop` changes the scroll
+/// view's own settle target to the top, so that ease-back is one animation.
+/// Pull-to-refresh overscroll is not retargeted, so the spinner is not
+/// cancelled. On iOS 18, if a gesture then sits idle still below the top,
+/// `onScrollPhaseChange` eases home — overscroll and an in-progress refresh
+/// do not. After the refresh action returns, one delayed `scrollTo` does
+/// the same once the spinner has finished dismissing.
 private struct FittedRefreshColumn<Content: View>: View {
     let onRefresh: () async -> Void
     let content: Content
+
+    /// True while a refresh, or the pause that lets its spinner dismiss, is
+    /// still in flight. Idle snaps stay quiet for that window.
+    @State private var refreshSettling = false
+    /// Latest distance below the top, written without view state so geometry
+    /// updates during a drag do not rebuild the scroll view.
+    @State private var scrollOffset = PriceColumnScroll.Offset()
 
     init(onRefresh: @escaping () async -> Void, @ViewBuilder content: () -> Content) {
         self.onRefresh = onRefresh
@@ -739,13 +742,94 @@ private struct FittedRefreshColumn<Content: View>: View {
 
     var body: some View {
         GeometryReader { viewport in
-            ScrollView {
-                content
-                    .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .top)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id(PriceColumnScroll.topID)
+                        content
+                            .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .top)
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollTargetBehavior(RestAtTop())
+                .modifier(ReturnHomeWhenIdle(settling: refreshSettling, offset: scrollOffset) {
+                    easeHome(proxy)
+                })
+                .refreshable {
+                    refreshSettling = true
+                    await onRefresh()
+                    // Let the spinner dismiss before moving. Sleeping inside
+                    // this closure would hold the spinner up.
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 450_000_000)
+                        easeHome(proxy)
+                        refreshSettling = false
+                    }
+                }
             }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize)
-            .refreshable { await onRefresh() }
+        }
+    }
+
+    private func easeHome(_ proxy: ScrollViewProxy) {
+        withAnimation(.easeOut(duration: 0.35)) {
+            proxy.scrollTo(PriceColumnScroll.topID, anchor: .top)
         }
     }
 }
+
+private enum PriceColumnScroll {
+    static let topID = "price-column-top"
+
+    /// Class storage so scroll geometry can be remembered without `@State`
+    /// publishes on every frame.
+    final class Offset {
+        var distanceFromTop: CGFloat = 0
+    }
+}
+
+/// Resting place for a drag that ends below the top of the column.
+/// Targets at or above the top are the pull-to-refresh overscroll; those
+/// stay with the system so the spinner is not cancelled.
+private struct RestAtTop: ScrollTargetBehavior {
+    func updateTarget(_ target: inout ScrollTarget, context: ScrollTargetBehaviorContext) {
+        guard target.rect.origin.y > 1 else { return }
+        target.rect.origin.y = 0
+    }
+}
+
+/// iOS 18: when a drag settles idle and the column is still below the top,
+/// ease home. Overscroll (distance ≤ 0) is a pull-to-refresh, and a refresh
+/// already in flight has its own delayed return, so neither is touched.
+/// Geometry is stored on a class so the per-frame callback does not publish
+/// view state. iOS 17 has no scroll-phase callback; `RestAtTop` covers it.
+private struct ReturnHomeWhenIdle: ViewModifier {
+    var settling: Bool
+    var offset: PriceColumnScroll.Offset
+    var onIdle: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollGeometryChange(for: CGFloat.self, of: { geo in
+                    geo.contentOffset.y + geo.contentInsets.top
+                }, action: { _, distance in
+                    offset.distanceFromTop = distance
+                })
+                .onScrollPhaseChange { oldPhase, newPhase in
+                    guard newPhase == .idle, !settling else { return }
+                    // A flick is already steered home by `RestAtTop`. Only a
+                    // finger that stops still, still below the top, needs
+                    // `scrollTo`. `.animating` is the spinner and that ease.
+                    guard oldPhase == .interacting || oldPhase == .tracking else { return }
+                    guard offset.distanceFromTop > 1 else { return }
+                    onIdle()
+                }
+        } else {
+            content
+        }
+    }
+}
+

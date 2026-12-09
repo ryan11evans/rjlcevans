@@ -16,7 +16,7 @@ struct BitcoinInfoView: View {
     var tileInset: CGFloat = 16
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 4) {
             BTCHeroAnimation()
 
             if wide {
@@ -30,15 +30,14 @@ struct BitcoinInfoView: View {
                 }
                 .padding(.horizontal, tileInset)
             } else {
-                VStack(spacing: 10) {
-                    HStack(spacing: 10) { tile24hHigh; tile24hLow }
-                    HStack(spacing: 10) { tileATH; tileBlockHeight }
-                    HStack(spacing: 10) { tileHalving; tileFearGreed }
+                VStack(spacing: 6) {
+                    HStack(spacing: 8) { tile24hHigh; tile24hLow }
+                    HStack(spacing: 8) { tileATH; tileBlockHeight }
+                    HStack(spacing: 8) { tileHalving; tileFearGreed }
                 }
                 .padding(.horizontal, tileInset)
             }
         }
-        .padding(.top, 4)
     }
 
     private var tile24hHigh: some View {
@@ -156,7 +155,12 @@ private struct BTCHeroAnimation: View {
                     .rotationEffect(.degrees(t * 60))
             }
         }
+        // Drawn at the original 108pt size, then scaled into a shorter strip
+        // so the coin stays round and the phone column can sit on one screen.
         .frame(height: 108)
+        .scaleEffect(68.0 / 108.0)
+        .frame(height: 68)
+        .clipped()
         .frame(maxWidth: .infinity)
     }
 }
@@ -389,8 +393,8 @@ private struct StatTile: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.vertical, compact ? 10 : 12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, compact ? 6 : 8)
         .background {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(color.opacity(colorScheme == .dark ? 0.14 : 0.12))
