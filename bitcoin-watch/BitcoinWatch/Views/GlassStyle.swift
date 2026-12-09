@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 extension Color {
     /// Subtle dark row tint standing in for the system's grouped-row background,
@@ -103,5 +104,73 @@ extension View {
     func readableWidth(_ maxWidth: CGFloat = 580) -> some View {
         frame(maxWidth: maxWidth)
             .frame(maxWidth: .infinity)
+    }
+
+    /// Main price-screen card. iOS 26+ uses system glass; earlier releases
+    /// get a warm material that reads in both light and dark mode.
+    @ViewBuilder
+    func priceScreenCard(cornerRadius: CGFloat = 18) -> some View {
+        if #available(iOS 26.0, *) {
+            self
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .shadow(color: .black.opacity(0.20), radius: 16, y: 8)
+        } else {
+            modifier(PriceScreenCardFallback(cornerRadius: cornerRadius))
+        }
+    }
+}
+
+/// Up/down colors that stay legible on the price screen's light and dark surfaces.
+enum TrendTone {
+    static func color(up: Bool, scheme: ColorScheme) -> Color {
+        if scheme == .dark {
+            return up
+                ? Color(red: 0.25, green: 0.86, blue: 0.42)
+                : Color(red: 1.0, green: 0.40, blue: 0.35)
+        }
+        return up
+            ? Color(red: 0.08, green: 0.48, blue: 0.24)
+            : Color(red: 0.76, green: 0.16, blue: 0.14)
+    }
+
+    /// Pulls a bright tile accent toward a darker ink in light mode so small
+    /// text keeps its contrast. Dark mode keeps the original color.
+    static func deepened(_ color: Color, scheme: ColorScheme) -> Color {
+        guard scheme == .light else { return color }
+        let traits = UITraitCollection(userInterfaceStyle: .light)
+        let resolved = UIColor(color).resolvedColor(with: traits)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard resolved.getRed(&r, green: &g, blue: &b, alpha: &a) else { return color }
+        return Color(red: Double(r * 0.70), green: Double(g * 0.70), blue: Double(b * 0.70), opacity: Double(a))
+    }
+}
+
+private struct PriceScreenCardFallback: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    var cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        content.background {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(Color.orange.opacity(scheme == .dark ? 0.07 : 0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: scheme == .dark
+                                    ? [Color.white.opacity(0.22), Color.white.opacity(0.05)]
+                                    : [Color.white.opacity(0.95), Color.black.opacity(0.08)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
+                )
+                .shadow(color: .black.opacity(scheme == .dark ? 0.32 : 0.07), radius: 14, y: 7)
+        }
     }
 }
