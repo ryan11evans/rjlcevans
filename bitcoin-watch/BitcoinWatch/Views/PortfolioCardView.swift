@@ -66,7 +66,7 @@ struct PortfolioCardView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.vertical, 10)
         .priceScreenCard(cornerRadius: 18)
     }
 
@@ -108,7 +108,7 @@ struct PortfolioCardView: View {
                 .foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.vertical, 10)
         .background {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(Color.orange.opacity(colorScheme == .dark ? 0.12 : 0.10))

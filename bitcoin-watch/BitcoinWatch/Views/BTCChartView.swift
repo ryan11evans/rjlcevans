@@ -3,7 +3,7 @@ import Charts
 
 struct BTCChartView: View {
     @ObservedObject var statsService: StatsService
-    var chartHeight: CGFloat = 140
+    var chartHeight: CGFloat = 124
     @State private var selectedDate: Date? = nil
     @Environment(\.colorScheme) private var colorScheme
 
@@ -42,7 +42,7 @@ struct BTCChartView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Price History")
@@ -176,7 +176,7 @@ struct BTCChartView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 8)
         .priceScreenCard(cornerRadius: 18)
     }
 }
