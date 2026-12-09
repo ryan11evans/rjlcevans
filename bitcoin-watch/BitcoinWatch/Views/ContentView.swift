@@ -711,359 +711,41 @@ private struct MainScreenBackground: View {
     }
 }
 
-/// Pins the price screen when the column fits, and scrolls only when it does not.
+/// One scroll view for the life of the price column.
 ///
-/// `.refreshable` installs a `UIRefreshControl`, which forces
-/// `alwaysBounceVertical`. The page then rubber-bands up and down even when
-/// the content fits, and after the control ends the offset often rests a few
-/// points off zero.
+/// The previous column measured its height, then swapped between a custom
+/// drag offset and `.refreshable` whenever that measurement crossed the
+/// viewport. Letting go started the snap-back animation and the refresh at
+/// the same time. The price, the loading spinner, and the animated offset
+/// changed the measured height, the swap ran again, and UIKit observers
+/// called `setContentOffset` on every layout pass. That fight is the seizure
+/// after release.
 ///
-/// The column is always a scroll view, so a short screen (the Duo outer
-/// display, a small phone, large Dynamic Type) can reach the bottom tiles.
-/// Scrolling stays enabled until the ideal content height is known. That
-/// height is measured with an unbounded vertical proposal — a tight frame
-/// used to compress the stack to the viewport, the measurement then reported
-/// "it fits", and `.clipped()` cut the tiles off with no way to scroll.
-/// When the ideal height is within the scroll view's bounds, scrolling is
-/// disabled and a downward drag eases back to exactly 0.
+/// Nothing here reads content height back into view state, so a drag or a
+/// refresh cannot flip the container. Content shorter than the viewport is
+/// given `minHeight` equal to the viewport and pinned to the top, so
+/// `.scrollBounceBehavior(.basedOnSize)` has nothing to scroll. Taller
+/// content (a short phone, large Dynamic Type) keeps its natural height and
+/// scrolls. Pull-to-refresh is the system control, which animates back to
+/// the resting offset itself.
 private struct FittedRefreshColumn<Content: View>: View {
     let onRefresh: () async -> Void
     let content: Content
-
-    /// Ideal height of the column at the viewport's width. 0 until measured.
-    @State private var contentHeight: CGFloat = 0
-    /// Scroll view bounds height. 0 until UIKit has laid the scroll view out.
-    @State private var viewportHeight: CGFloat = 0
-    @State private var pull: CGFloat = 0
-    @State private var refreshing = false
-    @State private var armed = false
-    @State private var armTick = 0
-
-    private let triggerDistance: CGFloat = 64
 
     init(onRefresh: @escaping () async -> Void, @ViewBuilder content: () -> Content) {
         self.onRefresh = onRefresh
         self.content = content()
     }
 
-    /// Scroll until both measurements exist and the column is shorter than
-    /// the scroll view. Unknown height must not take the locked path: that
-    /// path used to clip whatever didn't fit.
-    private var overflows: Bool {
-        guard contentHeight > 1, viewportHeight > 1 else { return true }
-        return contentHeight > viewportHeight + 1
-    }
-
     var body: some View {
-        let scroll = ScrollView {
-            columnContent
-                .background {
-                    ZStack {
-                        ScrollViewportLock(lockToTop: !overflows) { height in
-                            guard abs(height - viewportHeight) > 0.5 else { return }
-                            viewportHeight = height
-                        }
-                        if overflows {
-                            ScrollRestLock()
-                        }
-                    }
-                    .accessibilityHidden(true)
-                }
-        }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollDisabled(!overflows)
-
-        ZStack(alignment: .top) {
-            if !overflows && (refreshing || pull > 6) {
-                ProgressView()
-                    .controlSize(.regular)
-                    .tint(.orange)
-                    .padding(.top, 8)
-                    .opacity(refreshing ? 1 : min(1, Double(pull / 36)))
-                    .accessibilityHidden(!refreshing)
-                    .accessibilityLabel("Refreshing")
+        GeometryReader { viewport in
+            ScrollView {
+                content
+                    .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .top)
             }
-            Group {
-                if overflows {
-                    scroll.refreshable { await onRefresh() }
-                } else {
-                    scroll
-                        .offset(y: pull)
-                        .simultaneousGesture(pullGesture)
-                }
-            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+            .refreshable { await onRefresh() }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
-        .onPreferenceChange(ColumnHeightKey.self) { height in
-            guard height > 1, abs(height - contentHeight) > 0.5 else { return }
-            contentHeight = height
-        }
-        .accessibilityAction(named: Text("Refresh")) {
-            Task { await performRefresh() }
-        }
-        .sensoryFeedback(.impact(weight: .light), trigger: armTick)
-    }
-
-    /// Ideal height at the width on offer. The vertical proposal is nil, so a
-    /// short viewport cannot squeeze the tiles and hide the overflow.
-    private var columnContent: some View {
-        IdealHeightLayout {
-            content
-        }
-        .background {
-            GeometryReader { proxy in
-                Color.clear.preference(key: ColumnHeightKey.self, value: proxy.size.height)
-            }
-        }
-    }
-
-    private var pullGesture: some Gesture {
-        DragGesture(minimumDistance: 14, coordinateSpace: .local)
-            .onChanged { value in
-                guard !refreshing else { return }
-                let dy = value.translation.height
-                let dx = value.translation.width
-                let vertical = dy > 0 && dy > abs(dx) * 1.15
-                let armedNow = vertical && dy > triggerDistance
-                if armedNow && !armed { armTick += 1 }
-                armed = armedNow
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    pull = vertical ? resistedPull(dy) : 0
-                }
-            }
-            .onEnded { value in
-                let dy = value.translation.height
-                let dx = value.translation.width
-                let shouldRefresh = !refreshing && dy > triggerDistance && dy > abs(dx) * 1.15
-                armed = false
-                if shouldRefresh {
-                    Task { await performRefresh() }
-                } else if !refreshing {
-                    withAnimation(.easeOut(duration: 0.22)) { pull = 0 }
-                }
-            }
-    }
-
-    /// Tracks the finger, then eases off so a long drag cannot throw the page.
-    private func resistedPull(_ distance: CGFloat) -> CGFloat {
-        let travel = max(0, distance)
-        let linear: CGFloat = 78
-        if travel <= linear { return travel * 0.72 }
-        let extra = travel - linear
-        return linear * 0.72 + 36 * (1 - exp(-extra / 140))
-    }
-
-    private func performRefresh() async {
-        guard !refreshing else { return }
-        refreshing = true
-        withAnimation(.easeOut(duration: 0.18)) { pull = 56 }
-        await onRefresh()
-        withAnimation(.easeOut(duration: 0.22)) { pull = 0 }
-        refreshing = false
-    }
-}
-
-private struct ColumnHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-/// Reports the child's height at the proposed width and an unbounded height.
-/// A parent that proposes the viewport height cannot compress this; the result
-/// is the height the column actually needs, which is what the scroll decision uses.
-private struct IdealHeightLayout: Layout {
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        let fitted = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        return CGSize(width: proposal.width ?? fitted.width, height: fitted.height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard let child = subviews.first else { return }
-        let width = bounds.width > 0 ? bounds.width : (proposal.width ?? 0)
-        let fitted = child.sizeThatFits(ProposedViewSize(width: width, height: nil))
-        child.place(
-            at: CGPoint(x: bounds.minX, y: bounds.minY),
-            anchor: .topLeading,
-            proposal: ProposedViewSize(width: width, height: fitted.height)
-        )
-    }
-}
-
-/// Reads the scroll view's laid-out height (the real viewport, including a
-/// short Duo outer display) and, once the column fits, refuses bounce and
-/// pins the offset so the locked page cannot drift.
-private struct ScrollViewportLock: UIViewRepresentable {
-    var lockToTop: Bool
-    var onViewport: (CGFloat) -> Void
-
-    func makeUIView(context: Context) -> ProbeView {
-        let view = ProbeView()
-        view.isUserInteractionEnabled = false
-        view.backgroundColor = .clear
-        view.onLayout = { [weak coordinator = context.coordinator] host in
-            coordinator?.sync(from: host)
-        }
-        return view
-    }
-
-    func updateUIView(_ uiView: ProbeView, context: Context) {
-        context.coordinator.lockToTop = lockToTop
-        context.coordinator.onViewport = onViewport
-        context.coordinator.sync(from: uiView)
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(lockToTop: lockToTop, onViewport: onViewport)
-    }
-
-    final class Coordinator {
-        var lockToTop: Bool
-        var onViewport: (CGFloat) -> Void
-        private var lastReported: CGFloat = 0
-
-        init(lockToTop: Bool, onViewport: @escaping (CGFloat) -> Void) {
-            self.lockToTop = lockToTop
-            self.onViewport = onViewport
-        }
-
-        func sync(from view: UIView) {
-            guard let scroll = view.enclosingScrollView() else { return }
-            let height = scroll.bounds.height
-            if height > 1, abs(height - lastReported) > 0.5 {
-                lastReported = height
-                let report = onViewport
-                DispatchQueue.main.async {
-                    report(height)
-                }
-            }
-            guard lockToTop else { return }
-            if scroll.bounces { scroll.bounces = false }
-            if scroll.alwaysBounceVertical { scroll.alwaysBounceVertical = false }
-            guard !scroll.isDragging, !scroll.isTracking, !scroll.isDecelerating else { return }
-            guard scroll.refreshControl?.isRefreshing != true else { return }
-            let top = -scroll.adjustedContentInset.top
-            guard abs(scroll.contentOffset.y - top) > 0.5 else { return }
-            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: top), animated: false)
-        }
-    }
-
-    final class ProbeView: UIView {
-        var onLayout: ((UIView) -> Void)?
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            onLayout?(self)
-        }
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            onLayout?(self)
-        }
-    }
-}
-
-/// Reaches the enclosing scroll view and undoes `UIRefreshControl`'s
-/// always-bounce, then snaps a leftover overscroll back to the resting offset
-/// once the finger is up. Real scrolling (content taller than the view) is
-/// left alone.
-private struct ScrollRestLock: UIViewRepresentable {
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> LockView {
-        let view = LockView()
-        view.isUserInteractionEnabled = false
-        view.backgroundColor = .clear
-        view.onLayout = { [weak coordinator = context.coordinator] host in
-            coordinator?.attach(from: host)
-        }
-        return view
-    }
-
-    func updateUIView(_ uiView: LockView, context: Context) {
-        context.coordinator.attach(from: uiView)
-    }
-
-    static func dismantleUIView(_ uiView: LockView, coordinator: Coordinator) {
-        coordinator.invalidate()
-    }
-
-    final class Coordinator: NSObject {
-        private var offsetObservation: NSKeyValueObservation?
-        private var sizeObservation: NSKeyValueObservation?
-        private var snapping = false
-
-        func attach(from view: UIView) {
-            guard let scroll = view.enclosingScrollView() else { return }
-            guard offsetObservation == nil else {
-                tune(scroll)
-                return
-            }
-            offsetObservation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
-                self?.tuneOnMain(scroll)
-            }
-            sizeObservation = scroll.observe(\.contentSize, options: [.new]) { [weak self] scroll, _ in
-                self?.tuneOnMain(scroll)
-            }
-            tune(scroll)
-        }
-
-        func invalidate() {
-            offsetObservation?.invalidate()
-            sizeObservation?.invalidate()
-            offsetObservation = nil
-            sizeObservation = nil
-        }
-
-        private func tuneOnMain(_ scroll: UIScrollView) {
-            if Thread.isMainThread {
-                tune(scroll)
-            } else {
-                DispatchQueue.main.async { [weak self] in self?.tune(scroll) }
-            }
-        }
-
-        private func tune(_ scroll: UIScrollView) {
-            let taller = scroll.contentSize.height > scroll.bounds.height + 1
-            if scroll.alwaysBounceVertical != taller {
-                scroll.alwaysBounceVertical = taller
-            }
-            guard !snapping else { return }
-            guard !scroll.isDragging, !scroll.isTracking, !scroll.isDecelerating else { return }
-            guard scroll.refreshControl?.isRefreshing != true else { return }
-            let resting = -scroll.adjustedContentInset.top
-            // Stuck above the top after the refresh control let go.
-            guard scroll.contentOffset.y < resting - 0.5 else { return }
-            snapping = true
-            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: resting), animated: false)
-            snapping = false
-        }
-    }
-
-    final class LockView: UIView {
-        var onLayout: ((UIView) -> Void)?
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            onLayout?(self)
-        }
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            onLayout?(self)
-        }
-    }
-}
-
-private extension UIView {
-    func enclosingScrollView() -> UIScrollView? {
-        var current: UIView? = superview
-        while let view = current {
-            if let scroll = view as? UIScrollView { return scroll }
-            current = view.superview
-        }
-        return nil
     }
 }
