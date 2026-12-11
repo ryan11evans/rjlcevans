@@ -456,32 +456,21 @@
 
   /* ── Navigation buttons: full-width stacked (steps 1/2/occluder) ── */
   body.app-mode #step1 > .btn-row,
-  body.app-mode #step2 > .btn-row,
+  body.app-mode #step2 .start-actions .btn-row,
   body.app-mode .occluder-card .btn-row {
     flex-direction: column; gap: 4px; align-items: stretch; margin-top: 8px;
     padding-bottom: calc(8px + env(safe-area-inset-bottom));
   }
-  /* Keep Begin test on screen once the page is tall enough to scroll
-     (larger text). At the default size the button already fits, so sticky
-     does not move it. */
-  body.app-mode #step2 > .btn-row {
-    position: sticky;
-    bottom: 0;
-    z-index: 5;
-    margin-top: 8px;
-    padding-top: 8px;
-    background: linear-gradient(to top, var(--paper) 72%, rgba(10,10,10,0));
-  }
   body.app-mode #step1 > .btn-row .btn,
-  body.app-mode #step2 > .btn-row .btn,
+  body.app-mode #step2 .start-actions .btn-row .btn,
   body.app-mode .occluder-card .btn-row .btn {
     width: 100%; justify-content: center; padding: 15px; border-radius: 14px; font-size: var(--text-body);
   }
   body.app-mode #step1 > .btn-row .btn.primary,
-  body.app-mode #step2 > .btn-row .btn.primary,
+  body.app-mode #step2 .start-actions .btn-row .btn.primary,
   body.app-mode .occluder-card .btn-row .btn.primary { font-weight: 600; }
   body.app-mode #step1 > .btn-row .btn.ghost,
-  body.app-mode #step2 > .btn-row .btn.ghost,
+  body.app-mode #step2 .start-actions .btn-row .btn.ghost,
   body.app-mode .occluder-card .btn-row .btn.ghost {
     background: transparent; border: none; color: var(--ink-soft); padding: 10px; font-size: var(--text-body);
   }
@@ -542,6 +531,50 @@
   body.app-mode #step2 { padding: 2px 16px 4px; }
   body.app-mode #step2 .choice-block { margin-bottom: 6px !important; }
   body.app-mode #step2 .calibration-badge { margin-top: 2px; }
+
+  /* Start screen fills the viewport. The mirror block grows into leftover
+     height so tall phones are not a short stack over a blank bottom.
+     Growth below is limited to min-height: 760px so iPhone SE stays compact. */
+  body.app-mode[data-step="2"] .wrap {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+  }
+  body.app-mode[data-step="2"] #step2 {
+    flex: 1 0 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  body.app-mode[data-step="2"] #mirrorWrap {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    margin-top: clamp(8px, 1.6vh, 18px);
+    margin-bottom: clamp(8px, 1.6vh, 18px);
+  }
+  body.app-mode[data-step="2"] #mirrorWrap .mirror-setup {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    margin-top: 0;
+    min-height: 0;
+  }
+  body.app-mode #step2 .start-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    padding-top: 8px;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+    background: linear-gradient(to top, var(--paper) 68%, rgba(10,10,10,0));
+  }
+  body.app-mode #step2 .start-actions .btn-row {
+    margin-top: 0;
+    padding-bottom: 0;
+  }
   body.app-mode .myopia-note { color: #fbbf24; background: rgba(202,138,4,0.1); border-color: rgba(202,138,4,0.35); }
   .compare-header { font-size: var(--text-label); text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-soft); margin-bottom: 10px; line-height: 1.3; }
   .compare-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
@@ -558,6 +591,38 @@
     .step { padding: 8px 4px; }
     .answer-row input { width: 48px; height: 48px; }
     .keypad { grid-template-columns: repeat(6, 1fr); gap: 4px; }
+  }
+  /* Taller than iPhone SE: let the hero, photo, and gaps use the height.
+     Instruction type stays on the shared scale (17px and up). */
+  @media (min-height: 760px) {
+    body.app-mode .app-title-bar { padding: clamp(10px, 1.8vh, 22px) 16px clamp(8px, 1.4vh, 16px); }
+    body.app-mode .title-chart { margin-bottom: clamp(8px, 1.4vh, 16px); }
+    body.app-mode .title-chart .tc-1 { font-size: clamp(36px, 5.4vh, 56px); }
+    body.app-mode .title-chart .tc-2 { font-size: clamp(22px, 3.2vh, 34px); }
+    body.app-mode .title-chart .tc-3 { font-size: clamp(14px, 2vh, 22px); }
+    body.app-mode .app-title-bar h2 { font-size: clamp(30px, 3.8vh, 40px); }
+    body.app-mode[data-step="2"] #step2 { padding-top: clamp(6px, 1.2vh, 14px); }
+    body.app-mode #step2 .choice-block { margin-bottom: clamp(10px, 1.8vh, 22px) !important; }
+    body.app-mode .tt-tile { padding: clamp(12px, 1.6vh, 18px) 14px; }
+    body.app-mode .mirror-setup { padding: clamp(12px, 1.8vh, 20px) 12px; margin-top: 0; }
+    body.app-mode .mirror-step { margin-bottom: clamp(8px, 1.3vh, 16px); gap: clamp(8px, 1.2vh, 14px); }
+    body.app-mode[data-step="2"] #mirrorWrap .mirror-layout {
+      flex: 1;
+      align-items: center;
+      min-height: 0;
+      width: 100%;
+      gap: clamp(12px, 2vh, 20px);
+    }
+    body.app-mode[data-step="2"] #mirrorWrap .mirror-photo {
+      flex: 0 0 42%;
+      width: 42%;
+      max-width: none;
+      max-height: none;
+      height: auto;
+      align-self: stretch;
+      aspect-ratio: auto;
+      object-fit: cover;
+    }
   }
 </style>
 </head>
@@ -744,12 +809,14 @@
       ⚠️ <strong>Nearsighted without glasses?</strong> Testing at arm's length won't detect myopia — your near focus compensates. Use <strong>Mirror Mode</strong> for a true distance check, or test corrected vs. uncorrected to estimate your prescription.
     </div>
 
-    <div class="btn-row">
-      <button class="btn ghost" id="backTo1">← Back</button>
-      <button class="btn primary" id="toStep3">Begin test →</button>
-    </div>
-    <div class="calibration-badge" id="calibrationBadge2" hidden>
-      ✓ Calibrated for <span id="calibrationDevice2"></span>
+    <div class="start-actions">
+      <div class="btn-row">
+        <button class="btn ghost" id="backTo1">← Back</button>
+        <button class="btn primary" id="toStep3">Begin test →</button>
+      </div>
+      <div class="calibration-badge" id="calibrationBadge2" hidden>
+        ✓ Calibrated for <span id="calibrationDevice2"></span>
+      </div>
     </div>
   </section>
 
